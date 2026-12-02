@@ -1,13 +1,14 @@
-# ai-daily：每日一篇 AI 热门话题
+# ai-daily：每日四篇 AI 热门话题
 
 [![CI](https://github.com/zhanghuaiwei/ai-daily/actions/workflows/ci.yml/badge.svg)](https://github.com/zhanghuaiwei/ai-daily/actions/workflows/ci.yml)
 
-`ai-daily` 每天从多个 AI 信息源中生成两篇互不重复的中文公众号文章，推送到个人微信：一篇「AI 资讯」（当天最热的具体 AI 事件）和一篇「AI 应用」（Agent、大模型的应用、产品与工具探索）。每篇都经过多源调研、中文写作、去 AI 味和公众号 Markdown 排版，提交到 GitHub 后经 Server酱 推送。
+`ai-daily` 每天从多个 AI 信息源中生成四篇互不重复的中文公众号文章，推送到个人微信：「AI 资讯」两篇（当天最热的具体 AI 事件）和「AI 应用」两篇（Agent、大模型的应用、产品与工具探索）。每篇都经过多源调研、中文写作、去 AI 味和公众号 Markdown 排版，提交到 GitHub 后经 Server酱 推送。
 
 ## 固定规则
 
-- 每天每条线路只生成一篇文章：资讯线唯一产物是 `output/YYYY-MM-DD/article.md`，应用线唯一产物是 `output/YYYY-MM-DD/application.md`。
-- 同一天从旧版流程迁移或重跑时，会移除该日期的旧摘要、JSON、HTML 和 `article-XX` 目录，只保留新的 `article.md`。
+- 每天每条线路生成两篇文章：资讯线产物是 `output/YYYY-MM-DD/article.md` 与 `article-2.md`，应用线产物是 `application.md` 与 `application-2.md`。
+- 同一天从旧版流程迁移或重跑时，会移除该日期的旧摘要、JSON、HTML 和 `article-XX` 目录；已生成的其他槽位文章保留。
+- 同日多篇之间也做去重：当天已写文章的来源链接和标题都会排除，避免四篇撞题。
 - 资讯线选题热度优先：优先选择 Hacker News、Reddit、GitHub Trending 等社区热点源或多个独立来源同时在报道的具体 AI 事件，必须能说清“一个对象、一个变化、一个读者问题”；热门事件与往日重复时，降级选择最新的未写 AI 事件。
 - 应用线只写可验证、可实践的教程或具体实践方案：选题必须来自带上手细节（步骤、命令、提示词、配置、实测结果）的候选，文章回答“准备什么 → 怎么做 → 看到什么才算成功”；只有事件没有做法的描述性新闻（产品发布、融资、跑分报道）不选。
 - 两条线共享同一个已用链接去重池（同一 URL 全仓库最多用一次），标题史按线路分开；同一天两条线不写同一话题。
@@ -18,24 +19,24 @@
 - 质量检查只记录诊断警告，不阻止完整文章写入和微信推送。
 - 仅保留 GitHub 和 Server酱微信两个出口；不生成 HTML、JSON、图片，也不发送邮件。
 - 仅支持云端 OpenAI 兼容文字接口；拒绝 Ollama、localhost 和默认 Ollama 端口 `11434`。
-- GitHub Actions 每天北京时间 05:50 自动执行（06:30、07:10 为备用触发；某条线路当日文章已存在时该线自动跳过，不重复生成和推送）。两条线互相独立，一条失败不拖垮另一条，但任一执行过的线失败会让工作流标红。
+- GitHub Actions 每天北京时间 05:50 自动执行（06:30、07:10 为备用触发；某个槽位当日文章已存在时该槽位自动跳过，不重复生成和推送）。四条槽位互相独立，一条失败不拖垮其他，但任一执行过的槽位失败会让工作流标红。
 
 ## 流程
 
 ```text
-每条线路独立执行（资讯线 / 应用线，信息源不同）：
+每条线路独立执行两次（资讯线 / 应用线，信息源不同）：
 RSS 抓取
-  → 全历史来源去重（两条线共享链接池）
+  → 全历史来源去重（两条线共享链接池，且排除当天已写来源）
   → 话题选择（资讯=热门事件，应用=应用/工具/落地）
   → 重复时降级为最新 AI 话题
   → 最多 4 个来源交叉调研
   → 证据包一次成稿、内部终审去 AI 味
-  → 公众号 Markdown（article.md / application.md）
+  → 公众号 Markdown（article.md / article-2.md / application.md / application-2.md）
   → 同一次提交推上 GitHub
   → 各自推送到个人微信（应用线标题带「AI应用|」前缀）
 ```
 
-模型或抓取完全失败时对应线路会失败，不会把资料卡冒充正式文章发送，也不影响另一条线路交付；只有质量评分不理想时，文章仍会按要求正常推送。
+模型或抓取完全失败时对应槽位会失败，不会把资料卡冒充正式文章发送，也不影响其他槽位交付；只有质量评分不理想时，文章仍会按要求正常推送。
 
 ## 快速开始
 
@@ -55,14 +56,16 @@ python -m src.pipeline --dry-run --window-hours 72                # 资讯线
 python -m src.pipeline --edition application --dry-run --window-hours 72  # 应用线
 ```
 
-正式生成一篇文章：
+正式生成文章（每条线路每天两篇，用 `--slot` 指定第几篇）：
 
 ```bash
-python -m src.pipeline --target-chars 2000                        # 资讯线
-python -m src.pipeline --edition application --target-chars 2000  # 应用线
+python -m src.pipeline --target-chars 2000                        # 资讯第 1 篇
+python -m src.pipeline --slot 2 --target-chars 2000               # 资讯第 2 篇
+python -m src.pipeline --edition application --target-chars 2000  # 应用第 1 篇
+python -m src.pipeline --edition application --slot 2 --target-chars 2000  # 应用第 2 篇
 ```
 
-本地推送已生成的 Markdown（当天两篇都推，应用线自动带标题前缀）：
+本地推送已生成的 Markdown（当天四篇都推，应用线自动带标题前缀）：
 
 ```bash
 python -m src.delivery --day-dir output/2026-08-27
@@ -104,11 +107,11 @@ python -m src.delivery --day-dir output/2026-08-27
 
 项目永久保留每日 Markdown，因为它们同时承担发布归档和去重索引。每次运行会读取：
 
-- 资讯线 `output/*/article.md`（来源链接在文末隐藏注释里）与应用线 `output/*/application.md`；
+- 资讯线 `output/*/article.md` 与 `article-2.md`（来源链接在文末隐藏注释里）以及应用线 `output/*/application.md` 与 `application-2.md`；
 - 旧格式 `output/*/article-*/article.md`（来源链接在“参考资料”里）；
 - 旧版 JSON 中的来源和标题，仅用于兼容已有历史。
 
-链接去重池是两条线路共享的：同一个 URL 在全仓库范围内最多使用一次。标题去重按线路分开（应用线可以在往日之后换角度写同一事件），但同一天两条线不会写同一话题。
+链接去重池是两条线路共享的：同一个 URL 在全仓库范围内最多使用一次；生成当天第二篇时，当天已写文章的来源也会排除。标题去重按线路分开（应用线可以在往日之后换角度写同一事件），但同一天四条槽位不会写同一话题。
 
 如果一条线路的所有候选来源都已经出现过，该线路会停止，不会重复发布。
 
@@ -125,15 +128,15 @@ python -m pytest
 ```text
 src/
 ├── safety.py        # 不可信数据清洗和 URL 校验（横切层）
-├── editions.py      # 线路注册表：来源、产物名、推送标题前缀
+├── editions.py      # 线路注册表：来源、槽位产物名、推送标题前缀
 ├── fetcher.py       # RSS 并发抓取、SSRF 防护
 ├── curator.py       # 热门选题、最新降级、多模型故障转移（按线路选提示词）
-├── history.py       # 全历史链接和标题去重（链接池共享、标题史分线）
+├── history.py       # 全历史链接和标题去重（链接池共享、标题史分线、同日多篇互相排除）
 ├── researcher.py    # 原文调研
 ├── writer.py        # 写作、去 AI 味、标题和诊断（按线路插内容角度）
 ├── renderer.py      # 单篇 Markdown 排版
-├── delivery.py      # Server酱微信推送（当天全部线路文章）
-└── pipeline.py      # 每日单篇入口（--edition news|application）
+├── delivery.py      # Server酱微信推送（当天全部槽位文章）
+└── pipeline.py      # 每日槽位入口（--edition news|application --slot 1|2）
 ```
 
 信息源分两份：资讯线 `config/sources.yaml`，应用线 `config/sources-application.yaml`。实现细节分析见 [ANALYSIS.md](./ANALYSIS.md)。

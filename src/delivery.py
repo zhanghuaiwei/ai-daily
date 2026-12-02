@@ -13,7 +13,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from .editions import EDITIONS, edition_title_prefix
+from .editions import EDITIONS, edition_filenames, edition_title_prefix
 from .fetcher import SSL_CONTEXT
 from .safety import clean_plain_text
 
@@ -46,17 +46,18 @@ def load_daily_markdowns(day_dir: Path, only: list[str] | None = None) -> list[t
     """
     day_root = day_dir.resolve()
     loaded: list[tuple[Path, str]] = []
-    for spec in EDITIONS.values():
-        article_path = (day_dir / spec["filename"]).resolve()
-        if article_path.parent != day_root or not article_path.is_file():
-            continue
-        try:
-            markdown = article_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as err:
-            raise DeliveryError(f"无法读取当日 Markdown 文章: {spec['filename']}") from err
-        if not markdown.strip():
-            raise DeliveryError(f"当日 Markdown 文章为空: {spec['filename']}")
-        loaded.append((article_path, markdown))
+    for edition in EDITIONS:
+        for filename in edition_filenames(edition):
+            article_path = (day_dir / filename).resolve()
+            if article_path.parent != day_root or not article_path.is_file():
+                continue
+            try:
+                markdown = article_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as err:
+                raise DeliveryError(f"无法读取当日 Markdown 文章: {filename}") from err
+            if not markdown.strip():
+                raise DeliveryError(f"当日 Markdown 文章为空: {filename}")
+            loaded.append((article_path, markdown))
     if only is not None:
         wanted = {name.strip() for name in only if name.strip()}
         loaded = [entry for entry in loaded if entry[0].name in wanted]

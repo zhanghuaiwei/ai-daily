@@ -13,7 +13,7 @@ import logging
 import re
 from pathlib import Path
 
-from .editions import EDITIONS
+from .editions import EDITIONS, edition_filenames
 from .safety import clean_plain_text, normalize_url_for_dedupe
 
 log = logging.getLogger(__name__)
@@ -23,34 +23,42 @@ _MARKDOWN_TITLE_RE = re.compile(r"^#\s+(.+?)\s*$", re.MULTILINE)
 _SOURCE_COMMENT_RE = re.compile(r"<!--\s*ai-daily-sources:(.*?)-->", re.DOTALL)
 
 
-def _included_day(name: str, current_day: str, history_days: int | None) -> bool:
+def _included_day(
+    name: str,
+    current_day: str,
+    history_days: int | None,
+    include_current_day: bool = False,
+) -> bool:
     try:
         today = dt.date.fromisoformat(current_day)
         edition_day = dt.date.fromisoformat(name)
     except ValueError:
         return False
     age = (today - edition_day).days
-    return age > 0 and (history_days is None or age <= history_days)
+    if age < 0 or (age == 0 and not include_current_day):
+        return False
+    return history_days is None or age <= history_days
 
 
 def _article_markdown_paths(day_dir: Path) -> list[Path]:
-    """Every edition's artifact of the day: all of them feed the shared link pool."""
+    """Every edition's artifacts of the day: all of them feed the shared link pool."""
     paths = []
-    for spec in EDITIONS.values():
-        current = day_dir / spec["filename"]
-        if current.is_file():
-            paths.append(current)
+    for edition in EDITIONS:
+        for filename in edition_filenames(edition):
+            current = day_dir / filename
+            if current.is_file():
+                paths.append(current)
     paths.extend(sorted(day_dir.glob("article-*/article.md")))
     return paths
 
 
 def _edition_markdown_paths(day_dir: Path, edition: str) -> list[Path]:
     """One edition's own artifacts; legacy per-article dirs belong to the news line."""
-    filename = EDITIONS.get(edition, {}).get("filename", "article.md")
     paths = []
-    current = day_dir / filename
-    if current.is_file():
-        paths.append(current)
+    for filename in edition_filenames(edition):
+        current = day_dir / filename
+        if current.is_file():
+            paths.append(current)
     if edition == "news":
         paths.extend(sorted(day_dir.glob("article-*/article.md")))
     return paths
@@ -60,8 +68,12 @@ def load_recent_links(
     out_root: str | Path,
     current_day: str,
     history_days: int | None = None,
+    include_current_day: bool = False,
 ) -> set[str]:
-    """Load links from all prior editions; ``None`` means the complete repository history."""
+    """Load links from all prior editions; ``None`` means the complete repository history.
+
+    ``include_current_day`` 用于同日第二篇：把当天已写文章的来源也纳入去重池。
+    """
     if history_days is not None and history_days <= 0:
         return set()
     root = Path(out_root)
@@ -70,7 +82,9 @@ def load_recent_links(
 
     links: set[str] = set()
     for day_dir in sorted(root.iterdir(), reverse=True):
-        if not day_dir.is_dir() or not _included_day(day_dir.name, current_day, history_days):
+        if not day_dir.is_dir() or not _included_day(
+            day_dir.name, current_day, history_days, include_current_day
+        ):
             continue
 
         for markdown_path in _article_markdown_paths(day_dir):
@@ -113,6 +127,7 @@ def load_recent_topic_titles(
     current_day: str,
     history_days: int | None = None,
     edition: str = "news",
+    include_current_day: bool = False,
 ) -> list[str]:
     """Load the edition's prior final titles (legacy JSON artifacts are news history)."""
     if history_days is not None and history_days <= 0:
@@ -129,7 +144,9 @@ def load_recent_topic_titles(
             titles.append(title)
 
     for day_dir in sorted(root.iterdir(), reverse=True):
-        if not day_dir.is_dir() or not _included_day(day_dir.name, current_day, history_days):
+        if not day_dir.is_dir() or not _included_day(
+            day_dir.name, current_day, history_days, include_current_day
+        ):
             continue
         for markdown_path in _edition_markdown_paths(day_dir, edition):
             try:
@@ -155,15 +172,16 @@ def load_cross_edition_titles(
 ) -> list[str]:
     """Titles already written today by the other edition, so two lines never clash."""
     titles: list[str] = []
-    for name, spec in EDITIONS.items():
+    for name in EDITIONS:
         if name == edition:
             continue
-        path = Path(out_root) / current_day / spec["filename"]
-        try:
-            match = _MARKDOWN_TITLE_RE.search(path.read_text(encoding="utf-8"))
-        except OSError:
-            continue
-        title = clean_plain_text(match.group(1) if match else "", 120)
-        if title and title not in titles:
-            titles.append(title)
+        for filename in edition_filenames(name):
+            path = Path(out_root) / current_day / filename
+            try:
+                match = _MARKDOWN_TITLE_RE.search(path.read_text(encoding="utf-8"))
+            except OSError:
+                continue
+            title = clean_plain_text(match.group(1) if match else "", 120)
+            if title and title not in titles:
+                titles.append(title)
     return titles

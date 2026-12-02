@@ -44,7 +44,7 @@ def test_pipeline_writes_one_markdown_and_does_not_gate_delivery(monkeypatch, tm
     monkeypatch.setattr(pipeline, "_today_str", lambda: "2026-08-27")
     monkeypatch.setattr(pipeline, "load_sources", lambda _path: [{"name": "source"}])
     monkeypatch.setattr(pipeline, "fetch_all", lambda *_args, **_kwargs: [used, fresh])
-    monkeypatch.setattr(pipeline, "load_recent_links", lambda *_args: {"https://example.com/old"})
+    monkeypatch.setattr(pipeline, "load_recent_links", lambda *_args, **_kwargs: {"https://example.com/old"})
     monkeypatch.setattr(pipeline, "load_recent_topic_titles", lambda *_args, **_kwargs: ["Old AI item"])
     monkeypatch.setattr(pipeline, "load_cross_edition_titles", lambda *_args, **_kwargs: [])
 
@@ -137,3 +137,73 @@ def test_pipeline_application_edition_writes_application_file_and_avoids_same_da
     assert captured_editions == ["application"]
     assert (day_dir / "application.md").is_file()
     assert (day_dir / "article.md").read_text(encoding="utf-8").startswith("# 当天资讯标题")
+
+
+def test_pipeline_slot_two_writes_article_2_and_dedupes_same_day(monkeypatch, tmp_path):
+    fresh = FeedItem("Second item", "https://example.com/second", "summary", "B", "AI", 1, 2)
+    topic = {
+        "working_title": "Second item",
+        "angle": "第二篇角度",
+        "reason": "仍有新鲜度",
+        "sources": [fresh.to_dict()],
+        "ai_selected": True,
+    }
+    researched = {
+        **topic,
+        "evidence": [{
+            "id": 1,
+            "title": fresh.title,
+            "source": fresh.source,
+            "url": fresh.link,
+            "excerpt": fresh.summary,
+        }],
+    }
+    article_bundle = {
+        "topic": researched,
+        "article": {
+            "selected_title": "第二篇资讯标题",
+            "abstract": "第二篇摘要。",
+            "lead": "正文开头。",
+            "sections": [{"heading": "细节", "paragraphs": ["正文。"]}],
+            "conclusion": "结尾。",
+        },
+        "metrics": {"checks": {}},
+        "delivery_ready": True,
+    }
+
+    monkeypatch.chdir(tmp_path)
+    day_dir = tmp_path / "output" / "2026-12-02"
+    day_dir.mkdir(parents=True)
+    (day_dir / "article.md").write_text("# 第一篇标题\n\n正文\n", encoding="utf-8")
+    monkeypatch.setattr(pipeline, "_today_str", lambda: "2026-12-02")
+    monkeypatch.setattr(pipeline, "load_sources", lambda _path: [{"name": "source"}])
+    monkeypatch.setattr(pipeline, "fetch_all", lambda *_args, **_kwargs: [fresh])
+    seen_kwargs = {}
+
+    def fake_links(*_args, **kwargs):
+        seen_kwargs["links"] = kwargs
+        return set()
+
+    def fake_titles(*_args, **kwargs):
+        seen_kwargs["titles"] = kwargs
+        return ["第一篇标题"]
+
+    monkeypatch.setattr(pipeline, "load_recent_links", fake_links)
+    monkeypatch.setattr(pipeline, "load_recent_topic_titles", fake_titles)
+    monkeypatch.setattr(pipeline, "load_cross_edition_titles", lambda *_args, **_kwargs: [])
+
+    def plan(items, **kwargs):
+        assert "第一篇标题" in kwargs["recent_titles"]
+        return [topic]
+
+    monkeypatch.setattr(pipeline, "plan_topics_with_llm", plan)
+    monkeypatch.setattr(pipeline, "research_topic", lambda _topic: researched)
+    monkeypatch.setattr(pipeline, "produce_article", lambda *_args, **_kwargs: article_bundle)
+    monkeypatch.setattr(sys, "argv", ["src.pipeline", "--edition", "news", "--slot", "2"])
+
+    assert pipeline.main() == 0
+    assert seen_kwargs["links"]["include_current_day"] is True
+    assert seen_kwargs["titles"]["include_current_day"] is True
+    assert (day_dir / "article.md").read_text(encoding="utf-8").startswith("# 第一篇标题")
+    assert (day_dir / "article-2.md").read_text(encoding="utf-8").startswith("# 第二篇资讯标题")
+

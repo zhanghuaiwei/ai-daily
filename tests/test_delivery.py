@@ -170,3 +170,25 @@ def test_delivery_all_failures_raise(monkeypatch, tmp_path):
     monkeypatch.setattr(delivery, "send_to_wechat", fail)
     with pytest.raises(delivery.DeliveryError, match="article.md"):
         delivery.deliver_daily_markdown(day_dir, sendkey="test-key")
+
+
+def test_delivery_covers_all_slots_with_title_prefixes(monkeypatch, tmp_path):
+    day_dir = tmp_path / "2026-12-02"
+    day_dir.mkdir()
+    for filename, title in (
+        ("article.md", "资讯一"),
+        ("article-2.md", "资讯二"),
+        ("application.md", "应用一"),
+        ("application-2.md", "应用二"),
+    ):
+        (day_dir / filename).write_text(f"# {title}\n\n正文\n", encoding="utf-8")
+
+    sent = []
+    monkeypatch.setattr(
+        delivery,
+        "send_to_wechat",
+        lambda title, markdown, sendkey=None: sent.append(title) or {"code": 0},
+    )
+    delivered = delivery.deliver_daily_markdown(day_dir, sendkey="test-key")
+    assert list(delivered) == ["article.md", "article-2.md", "application.md", "application-2.md"]
+    assert sent == ["资讯一", "资讯二", "AI应用|应用一", "AI应用|应用二"]

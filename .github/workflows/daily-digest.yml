@@ -1,11 +1,12 @@
 name: AI Daily Markdown
 
-# 每天北京时间 05:50 生成两篇文章——资讯线（article.md）+ 应用线（application.md），
-# 提交 GitHub 后各自推送到个人微信（应用线标题带「AI应用|」前缀）。
+# 每天北京时间 05:50 生成四篇文章——资讯线 2 篇（article.md + article-2.md）
+# 与应用线 2 篇（application.md + application-2.md），提交 GitHub 后各自推送到
+# 个人微信（应用线标题带「AI应用|」前缀）。
 # GitHub 定时任务在高峰期会延迟甚至整次丢弃（2026-08-28 曾一整天未触发），
-# 因此增加 06:30 / 07:10 两个备用触发；某条线当日文章已存在时该线直接跳过，
-# 不会重复生成或重复推送微信。两条线互相独立：一条失败不拖垮另一条，
-# 但任一实际执行过的线失败会让整个工作流标红（见末尾守门步骤）。
+# 因此增加 06:30 / 07:10 两个备用触发；某个槽位当日文章已存在时该槽位直接跳过，
+# 不会重复生成或重复推送微信。四条线互相独立：一条失败不拖垮其他，
+# 但任一实际执行过的槽位失败会让整个工作流标红（见末尾守门步骤）。
 on:
   schedule:
     - cron: '50 5 * * *'
@@ -59,34 +60,47 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.lock
 
-      - name: Skip if today's articles already exist
+      - name: Detect today's missing articles
         id: check_today
         run: |
           day=$(TZ=Asia/Shanghai date +%F)
-          if [[ -f "output/${day}/article.md" ]]; then
-            echo "news_exists=true" >> "$GITHUB_OUTPUT"
-            echo "今日资讯文章已存在，资讯线跳过"
-          else
-            echo "news_exists=false" >> "$GITHUB_OUTPUT"
-          fi
-          if [[ -f "output/${day}/application.md" ]]; then
-            echo "app_exists=true" >> "$GITHUB_OUTPUT"
-            echo "今日应用文章已存在，应用线跳过"
-          else
-            echo "app_exists=false" >> "$GITHUB_OUTPUT"
-          fi
+          echo "day=${day}" >> "$GITHUB_OUTPUT"
+          check() {
+            if [[ -f "output/${day}/$2" ]]; then
+              echo "$1=true" >> "$GITHUB_OUTPUT"
+              echo "今日 $2 已存在，槽位 $1 跳过"
+            else
+              echo "$1=false" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          check news1 article.md
+          check news2 article-2.md
+          check app1 application.md
+          check app2 application-2.md
 
-      - name: Generate news article
-        id: gen_news
-        if: steps.check_today.outputs.news_exists == 'false'
+      - name: Generate news article 1
+        id: gen_news1
+        if: steps.check_today.outputs.news1 == 'false'
         continue-on-error: true
-        run: python -m src.pipeline --edition news --target-chars 2000
+        run: python -m src.pipeline --edition news --slot 1 --target-chars 2000
 
-      - name: Generate application article
-        id: gen_app
-        if: steps.check_today.outputs.app_exists == 'false'
+      - name: Generate news article 2
+        id: gen_news2
+        if: steps.check_today.outputs.news2 == 'false'
         continue-on-error: true
-        run: python -m src.pipeline --edition application --target-chars 2000
+        run: python -m src.pipeline --edition news --slot 2 --target-chars 2000
+
+      - name: Generate application article 1
+        id: gen_app1
+        if: steps.check_today.outputs.app1 == 'false'
+        continue-on-error: true
+        run: python -m src.pipeline --edition application --slot 1 --target-chars 2000
+
+      - name: Generate application article 2
+        id: gen_app2
+        if: steps.check_today.outputs.app2 == 'false'
+        continue-on-error: true
+        run: python -m src.pipeline --edition application --slot 2 --target-chars 2000
 
       - name: Commit Markdown to GitHub
         id: commit_output
@@ -109,15 +123,21 @@ jobs:
         env:
           WECHAT_SENDKEY: ${{ secrets.WECHAT_SENDKEY }}
         run: |
-          edition_date=$(TZ=Asia/Shanghai date +%F)
-          # 只推送本次运行新生成且确实产出的线路：生成失败的线路没有文件，
+          day="${{ steps.check_today.outputs.day }}"
+          # 只推送本次运行新生成且确实产出的槽位：生成失败的槽位没有文件，
           # 推它只会得到“文章不存在”的二次报错；生成失败由末尾守门步骤负责标红。
           deliver_list=""
-          if [[ "${{ steps.check_today.outputs.news_exists }}" == "false" && -f "output/${edition_date}/article.md" ]]; then
+          if [[ "${{ steps.check_today.outputs.news1 }}" == "false" && -f "output/${day}/article.md" ]]; then
             deliver_list="article.md"
           fi
-          if [[ "${{ steps.check_today.outputs.app_exists }}" == "false" && -f "output/${edition_date}/application.md" ]]; then
+          if [[ "${{ steps.check_today.outputs.news2 }}" == "false" && -f "output/${day}/article-2.md" ]]; then
+            deliver_list="${deliver_list:+${deliver_list},}article-2.md"
+          fi
+          if [[ "${{ steps.check_today.outputs.app1 }}" == "false" && -f "output/${day}/application.md" ]]; then
             deliver_list="${deliver_list:+${deliver_list},}application.md"
+          fi
+          if [[ "${{ steps.check_today.outputs.app2 }}" == "false" && -f "output/${day}/application-2.md" ]]; then
+            deliver_list="${deliver_list:+${deliver_list},}application-2.md"
           fi
           if [[ -z "${deliver_list}" ]]; then
             echo "本次运行没有新生成的文章，跳过微信推送"
@@ -127,18 +147,20 @@ jobs:
             echo "WECHAT_SENDKEY 未配置"
             exit 1
           fi
-          python -m src.delivery --day-dir "output/${edition_date}" --only "${deliver_list}"
+          python -m src.delivery --day-dir "output/${day}" --only "${deliver_list}"
 
       - name: Fail if any attempted generation failed
         if: ${{ always() }}
         run: |
           failed=0
-          if [[ "${{ steps.check_today.outputs.news_exists }}" == "false" && "${{ steps.gen_news.outcome }}" == "failure" ]]; then
-            echo "资讯文章生成失败（应用线不受影响）"
-            failed=1
-          fi
-          if [[ "${{ steps.check_today.outputs.app_exists }}" == "false" && "${{ steps.gen_app.outcome }}" == "failure" ]]; then
-            echo "应用文章生成失败（资讯线不受影响）"
-            failed=1
-          fi
+          check_failure() {
+            if [[ "$2" == "false" && "$3" == "failure" ]]; then
+              echo "$1 生成失败（其他文章不受影响）"
+              failed=1
+            fi
+          }
+          check_failure 资讯第1篇 "${{ steps.check_today.outputs.news1 }}" "${{ steps.gen_news1.outcome }}"
+          check_failure 资讯第2篇 "${{ steps.check_today.outputs.news2 }}" "${{ steps.gen_news2.outcome }}"
+          check_failure 应用第1篇 "${{ steps.check_today.outputs.app1 }}" "${{ steps.gen_app1.outcome }}"
+          check_failure 应用第2篇 "${{ steps.check_today.outputs.app2 }}" "${{ steps.gen_app2.outcome }}"
           exit $failed

@@ -90,3 +90,35 @@ def test_cross_edition_titles_cover_only_the_same_day(tmp_path):
 
 def test_cross_edition_titles_tolerate_missing_files(tmp_path):
     assert load_cross_edition_titles(tmp_path, "2026-08-27", "application") == []
+
+
+def test_slot_files_join_history_and_current_day_can_be_included(tmp_path):
+    day = tmp_path / "2026-12-02"
+    day.mkdir()
+    (day / "article.md").write_text(
+        "# 资讯第一篇\n\n<!-- ai-daily-sources:\n  https://example.com/one\n-->\n",
+        encoding="utf-8",
+    )
+    (day / "article-2.md").write_text(
+        "# 资讯第二篇\n\n<!-- ai-daily-sources:\n  https://example.com/two\n-->\n",
+        encoding="utf-8",
+    )
+    (day / "application-2.md").write_text(
+        "# 应用第二篇\n\n<!-- ai-daily-sources:\n  https://example.com/three\n-->\n",
+        encoding="utf-8",
+    )
+
+    assert load_recent_links(tmp_path, "2026-12-02") == set()
+    assert load_recent_links(tmp_path, "2026-12-02", include_current_day=True) == {
+        "https://example.com/one",
+        "https://example.com/two",
+        "https://example.com/three",
+    }
+    assert load_recent_topic_titles(tmp_path, "2026-12-02") == []
+    assert load_recent_topic_titles(
+        tmp_path, "2026-12-02", include_current_day=True
+    ) == ["资讯第一篇", "资讯第二篇"]
+    assert load_cross_edition_titles(tmp_path, "2026-12-02", "application") == [
+        "资讯第一篇",
+        "资讯第二篇",
+    ]

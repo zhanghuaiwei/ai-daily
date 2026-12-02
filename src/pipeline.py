@@ -1,7 +1,8 @@
-"""Daily pipeline: fetch -> one unique AI topic -> research -> one edition article.
+"""Daily pipeline: fetch -> one unique AI topic -> research -> one edition article slot.
 
-线路（edition）决定信息源、输出文件名和选题/写作角度；其余约束两条线完全一致：
-单篇产出、全历史去重（链接池共享）、质量诊断只记录不阻断。
+线路（edition）决定信息源、输出文件名和选题/写作角度；每条线路每天跑
+``ARTICLES_PER_EDITION`` 次，用 ``--slot`` 区分产物（article.md、article-2.md）。
+其余约束所有线路一致：单次单篇、全历史去重（链接池共享、当日已写来源也排除）。
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ import logging
 import sys
 
 from .curator import plan_topics_fallback, plan_topics_with_llm
-from .editions import DEFAULT_EDITION, EDITIONS
+from .editions import ARTICLES_PER_EDITION, DEFAULT_EDITION, EDITIONS, edition_filenames
 from .fetcher import fetch_all, load_sources
 from .history import (
     load_cross_edition_titles,
@@ -32,12 +33,19 @@ log = logging.getLogger("pipeline")
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="AI 每日单篇 Markdown 文章生产线")
+    parser = argparse.ArgumentParser(description="AI 每日 Markdown 文章生产线（每条线路多篇）")
     parser.add_argument(
         "--edition",
         choices=sorted(EDITIONS),
         default=DEFAULT_EDITION,
         help="推送线路：news=AI 资讯，application=AI 应用（默认 news）",
+    )
+    parser.add_argument(
+        "--slot",
+        type=int,
+        choices=range(1, ARTICLES_PER_EDITION + 1),
+        default=1,
+        help=f"该线路当日第几篇（1-{ARTICLES_PER_EDITION}，默认 1；2 写入 article-2.md）",
     )
     parser.add_argument(
         "--sources",
@@ -80,9 +88,12 @@ def main() -> int:
         log.error("时间窗内没有任何条目，把 --window-hours 调大后重试")
         return 1
 
-    # 链接去重池是两条线共享的；标题史按线路分开，另加当日另一条线的标题防同日撞题。
-    seen_links = load_recent_links("output", edition_date)
-    previous_titles = load_recent_topic_titles("output", edition_date, edition=args.edition)
+    # 链接去重池是两条线共享的；同日多篇也互相排除，标题史按线路分开，
+    # 另加当日另一条线的标题防同日撞题。
+    seen_links = load_recent_links("output", edition_date, include_current_day=True)
+    previous_titles = load_recent_topic_titles(
+        "output", edition_date, edition=args.edition, include_current_day=True
+    )
     previous_titles += load_cross_edition_titles("output", edition_date, args.edition)
     unseen_items = [
         item for item in items if normalize_url_for_dedupe(item.link) not in seen_links
@@ -128,16 +139,17 @@ def main() -> int:
         log.warning("质量诊断未全部通过，但不阻止 Markdown 生成与微信投递: %s", ", ".join(failed_checks))
 
     out_root = "output-dryrun" if args.dry_run else "output"
+    filename = edition_filenames(args.edition)[args.slot - 1]
     try:
         article_path = write_article_output(
-            bundle, out_root=out_root, date=edition_date, filename=spec["filename"]
+            bundle, out_root=out_root, date=edition_date, filename=filename
         )
     except OSError as err:
         log.exception("写入 Markdown 失败: %s", err)
         return 1
 
     line_label = "应用" if args.edition == "application" else "资讯"
-    log.info("完成 1 篇%s文章: %s", line_label, bundle["article"]["selected_title"])
+    log.info("完成第 %d 篇%s文章: %s", args.slot, line_label, bundle["article"]["selected_title"])
     print(f"\nMarkdown 文章:\n  {article_path}")
     return 0
 
