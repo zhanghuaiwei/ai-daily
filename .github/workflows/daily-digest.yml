@@ -1,8 +1,8 @@
 name: AI Daily Markdown
 
-# 每天北京时间 05:50 生成四篇文章——资讯线 2 篇（article.md + article-2.md）
-# 与应用线 2 篇（application.md + application-2.md），提交 GitHub 后各自推送到
-# 个人微信（应用线标题带「AI应用|」前缀）。
+# 每天北京时间 05:50 生成四篇文章——资讯线 2 篇（article.md + article-2.md）、
+# 应用实践线 1 篇（application.md）、产品分析线 1 篇（product.md），提交 GitHub 后
+# 各自推送到个人微信（应用线标题带「AI应用|」、产品线带「AI产品|」前缀）。
 # GitHub 定时任务在高峰期会延迟甚至整次丢弃（2026-08-28 曾一整天未触发），
 # 因此增加 06:30 / 07:10 两个备用触发；某个槽位当日文章已存在时该槽位直接跳过，
 # 不会重复生成或重复推送微信。四条线互相独立：一条失败不拖垮其他，
@@ -76,7 +76,7 @@ jobs:
           check news1 article.md
           check news2 article-2.md
           check app1 application.md
-          check app2 application-2.md
+          check product1 product.md
 
       - name: Generate news article 1
         id: gen_news1
@@ -90,17 +90,17 @@ jobs:
         continue-on-error: true
         run: python -m src.pipeline --edition news --slot 2 --target-chars 2000
 
-      - name: Generate application article 1
+      - name: Generate application article
         id: gen_app1
         if: steps.check_today.outputs.app1 == 'false'
         continue-on-error: true
         run: python -m src.pipeline --edition application --slot 1 --target-chars 2000
 
-      - name: Generate application article 2
-        id: gen_app2
-        if: steps.check_today.outputs.app2 == 'false'
+      - name: Generate product article
+        id: gen_product1
+        if: steps.check_today.outputs.product1 == 'false'
         continue-on-error: true
-        run: python -m src.pipeline --edition application --slot 2 --target-chars 2000
+        run: python -m src.pipeline --edition product --slot 1 --target-chars 2000
 
       - name: Commit Markdown to GitHub
         id: commit_output
@@ -136,8 +136,8 @@ jobs:
           if [[ "${{ steps.check_today.outputs.app1 }}" == "false" && -f "output/${day}/application.md" ]]; then
             deliver_list="${deliver_list:+${deliver_list},}application.md"
           fi
-          if [[ "${{ steps.check_today.outputs.app2 }}" == "false" && -f "output/${day}/application-2.md" ]]; then
-            deliver_list="${deliver_list:+${deliver_list},}application-2.md"
+          if [[ "${{ steps.check_today.outputs.product1 }}" == "false" && -f "output/${day}/product.md" ]]; then
+            deliver_list="${deliver_list:+${deliver_list},}product.md"
           fi
           if [[ -z "${deliver_list}" ]]; then
             echo "本次运行没有新生成的文章，跳过微信推送"
@@ -161,6 +161,6 @@ jobs:
           }
           check_failure 资讯第1篇 "${{ steps.check_today.outputs.news1 }}" "${{ steps.gen_news1.outcome }}"
           check_failure 资讯第2篇 "${{ steps.check_today.outputs.news2 }}" "${{ steps.gen_news2.outcome }}"
-          check_failure 应用第1篇 "${{ steps.check_today.outputs.app1 }}" "${{ steps.gen_app1.outcome }}"
-          check_failure 应用第2篇 "${{ steps.check_today.outputs.app2 }}" "${{ steps.gen_app2.outcome }}"
+          check_failure 应用实践 "${{ steps.check_today.outputs.app1 }}" "${{ steps.gen_app1.outcome }}"
+          check_failure 产品分析 "${{ steps.check_today.outputs.product1 }}" "${{ steps.gen_product1.outcome }}"
           exit $failed

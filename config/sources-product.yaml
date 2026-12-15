@@ -1,0 +1,63 @@
+# ============================================================
+# 产品分析线信息源（AI 产品设计、定价、竞品对比、真实口碑）
+# 抓取失败的源会自动跳过，不会中断管道。
+# priority: 数字越小越重要，LLM 不可用时的兜底排序也会参考它
+# 所有线路共享同一个已用链接去重池。
+# 产品线写的不是发布快讯，而是"这个产品为谁解决什么问题、取舍在哪、值不值得用"。
+# ============================================================
+sources:
+  # ---------- 产品发现与发布 ----------
+  - name: "Product Hunt"
+    url: "https://www.producthunt.com/feed"
+    category: "产品发现"
+    priority: 1
+
+  # ---------- 科技媒体（产品评测与竞品报道） ----------
+  - name: "The Verge AI"
+    url: "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml"
+    category: "科技媒体"
+    priority: 1
+
+  - name: "TechCrunch AI"
+    url: "https://techcrunch.com/category/artificial-intelligence/feed/"
+    category: "科技媒体"
+    priority: 2
+
+  - name: "The Decoder"
+    url: "https://the-decoder.com/feed/"
+    category: "科技媒体"
+    priority: 2
+
+  # ---------- 产品与商业分析 ----------
+  - name: "Stratechery"
+    url: "https://stratechery.com/feed/"
+    category: "产品与商业分析"
+    priority: 2
+
+  # ---------- 社区口碑（判断"用户真实怎么评价"） ----------
+  - name: "Hacker News · AI 高分帖"
+    url: "https://hnrss.org/newest?q=AI&points=100"
+    category: "社区热点"
+    priority: 2
+
+  # Reddit .rss 在国内网络无法直连，GitHub Actions 海外 runner 可达；失败自动跳过。
+  - name: "Reddit r/ChatGPT"
+    url: "https://www.reddit.com/r/ChatGPT/.rss"
+    category: "社区热点"
+    priority: 2
+
+  # ---------- 中文源 ----------
+  - name: "少数派"
+    url: "https://sspai.com/feed"
+    category: "中文"
+    priority: 2
+
+  - name: "爱范儿"
+    url: "https://www.ifanr.com/feed"
+    category: "中文"
+    priority: 3
+
+  - name: "量子位"
+    url: "https://www.qbitai.com/feed"
+    category: "中文"
+    priority: 2

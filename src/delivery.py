@@ -39,7 +39,7 @@ def article_title(markdown: str) -> str:
 
 
 def load_daily_markdowns(day_dir: Path, only: list[str] | None = None) -> list[tuple[Path, str]]:
-    """Load every edition article present in the day directory (news + application).
+    """Load every edition article present in the day directory (news + application + product).
 
     ``only`` 把推送范围限制在指定文件名（如重跑某条线路时只推新生成的那篇）；
     点名文件全部缺失时直接报错，避免把“没生成出来”误当成“无事可推”。

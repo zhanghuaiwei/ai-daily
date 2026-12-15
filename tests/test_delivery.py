@@ -179,7 +179,7 @@ def test_delivery_covers_all_slots_with_title_prefixes(monkeypatch, tmp_path):
         ("article.md", "资讯一"),
         ("article-2.md", "资讯二"),
         ("application.md", "应用一"),
-        ("application-2.md", "应用二"),
+        ("product.md", "产品一"),
     ):
         (day_dir / filename).write_text(f"# {title}\n\n正文\n", encoding="utf-8")
 
@@ -190,5 +190,5 @@ def test_delivery_covers_all_slots_with_title_prefixes(monkeypatch, tmp_path):
         lambda title, markdown, sendkey=None: sent.append(title) or {"code": 0},
     )
     delivered = delivery.deliver_daily_markdown(day_dir, sendkey="test-key")
-    assert list(delivered) == ["article.md", "article-2.md", "application.md", "application-2.md"]
-    assert sent == ["资讯一", "资讯二", "AI应用|应用一", "AI应用|应用二"]
+    assert list(delivered) == ["article.md", "article-2.md", "application.md", "product.md"]
+    assert sent == ["资讯一", "资讯二", "AI应用|应用一", "AI产品|产品一"]

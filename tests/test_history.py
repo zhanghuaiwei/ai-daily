@@ -103,8 +103,8 @@ def test_slot_files_join_history_and_current_day_can_be_included(tmp_path):
         "# 资讯第二篇\n\n<!-- ai-daily-sources:\n  https://example.com/two\n-->\n",
         encoding="utf-8",
     )
-    (day / "application-2.md").write_text(
-        "# 应用第二篇\n\n<!-- ai-daily-sources:\n  https://example.com/three\n-->\n",
+    (day / "product.md").write_text(
+        "# 产品分析一篇\n\n<!-- ai-daily-sources:\n  https://example.com/three\n-->\n",
         encoding="utf-8",
     )
 
@@ -121,4 +121,5 @@ def test_slot_files_join_history_and_current_day_can_be_included(tmp_path):
     assert load_cross_edition_titles(tmp_path, "2026-12-02", "application") == [
         "资讯第一篇",
         "资讯第二篇",
+        "产品分析一篇",
     ]

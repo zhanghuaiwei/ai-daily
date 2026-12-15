@@ -1,7 +1,7 @@
 """Daily pipeline: fetch -> one unique AI topic -> research -> one edition article slot.
 
-线路（edition）决定信息源、输出文件名和选题/写作角度；每条线路每天跑
-``ARTICLES_PER_EDITION`` 次，用 ``--slot`` 区分产物（article.md、article-2.md）。
+线路（edition）决定信息源、输出文件名和选题/写作角度；各线路每天按注册表产出
+1-2 篇，用 ``--slot`` 区分产物（article.md、article-2.md）。
 其余约束所有线路一致：单次单篇、全历史去重（链接池共享、当日已写来源也排除）。
 """
 
@@ -12,7 +12,13 @@ import logging
 import sys
 
 from .curator import plan_topics_fallback, plan_topics_with_llm
-from .editions import ARTICLES_PER_EDITION, DEFAULT_EDITION, EDITIONS, edition_filenames
+from .editions import (
+    DEFAULT_EDITION,
+    EDITIONS,
+    edition_article_count,
+    edition_filenames,
+    max_articles_per_edition,
+)
 from .fetcher import fetch_all, load_sources
 from .history import (
     load_cross_edition_titles,
@@ -43,15 +49,15 @@ def main() -> int:
     parser.add_argument(
         "--slot",
         type=int,
-        choices=range(1, ARTICLES_PER_EDITION + 1),
+        choices=range(1, max_articles_per_edition() + 1),
         default=1,
-        help=f"该线路当日第几篇（1-{ARTICLES_PER_EDITION}，默认 1；2 写入 article-2.md）",
+        help="该线路当日第几篇（资讯线支持 1-2，其余线路只有 1；2 写入 article-2.md）",
     )
     parser.add_argument(
         "--sources",
         default=None,
         help="RSS 源配置路径（不传时按线路取默认：news=config/sources.yaml，"
-        "application=config/sources-application.yaml）",
+        "application=config/sources-application.yaml，product=config/sources-product.yaml）",
     )
     parser.add_argument(
         "--window-hours",
@@ -75,6 +81,8 @@ def main() -> int:
         parser.error("--window-hours 必须大于 0")
     if not 1_200 <= args.target_chars <= 3_500:
         parser.error("--target-chars 必须在 1200-3500 之间")
+    if args.slot > edition_article_count(args.edition):
+        parser.error(f"{args.edition} 线每天只有 {edition_article_count(args.edition)} 篇，--slot 超范围")
 
     spec = EDITIONS[args.edition]
     edition_date = _today_str()
@@ -148,7 +156,7 @@ def main() -> int:
         log.exception("写入 Markdown 失败: %s", err)
         return 1
 
-    line_label = "应用" if args.edition == "application" else "资讯"
+    line_label = spec["label"]
     log.info("完成第 %d 篇%s文章: %s", args.slot, line_label, bundle["article"]["selected_title"])
     print(f"\nMarkdown 文章:\n  {article_path}")
     return 0
