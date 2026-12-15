@@ -5,10 +5,10 @@ from __future__ import annotations
 import html
 import re
 import unicodedata
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_TAG_RE = re.compile(r"<[^>]*>")
+_TAG_RE = re.compile(r"</?[A-Za-z][\w:-]*(?:\s+[^<>]*)?/?>|<!--.*?-->", re.DOTALL)
 _TRACKING_QUERY_KEYS = {"fbclid", "gclid", "mc_cid", "mc_eid"}
 
 
@@ -29,13 +29,13 @@ def safe_http_url(value: object) -> str:
     if not isinstance(value, str):
         return ""
     url = value.strip()
-    if not url or any(ch.isspace() or ch in "\\<>\"'" for ch in url):
+    if not url or _CONTROL_RE.search(url) or any(ch.isspace() or ch in "\\<>\"'" for ch in url):
         return ""
     try:
         parts = urlsplit(url)
         if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
             return ""
-        if parts.username or parts.password:
+        if parts.username is not None or parts.password is not None:
             return ""
         hostname = parts.hostname.encode("idna").decode("ascii").lower()
         port = parts.port
@@ -47,7 +47,13 @@ def safe_http_url(value: object) -> str:
         parts.scheme.lower() == "https" and port == 443
     )
     netloc = host if port is None or default_port else f"{host}:{port}"
-    return urlunsplit((parts.scheme.lower(), netloc, parts.path, parts.query, parts.fragment))
+    result = urlunsplit((parts.scheme.lower(), netloc, parts.path, parts.query, parts.fragment))
+    if result.isascii():
+        return result
+    try:
+        return quote(result, safe=":/?#[]@!$&()*+,;=%")
+    except UnicodeError:
+        return ""
 
 
 def normalize_url_for_dedupe(value: object) -> str:

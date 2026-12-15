@@ -371,3 +371,79 @@ def test_news_edition_keeps_news_topic_prompt(monkeypatch):
     monkeypatch.setattr(curator, "request_json", fake_request)
     curator.plan_topics_with_llm(items, target=1, maximum=1, edition="news")
     assert "这是一篇 AI 主题公众号的文章" in captured["prompt"]
+
+
+def test_trailing_comma_fix_never_edits_article_strings():
+    raw = r'{"items":["输出应为 ,] 或 ,}","原话是 \"保留,]\"。",],}'
+    assert curator._parse_json_content(raw)["items"] == ['输出应为 ,] 或 ,}', '原话是 "保留,]"。']
+
+
+def test_english_acronyms_touching_chinese_text_are_recognized():
+    assert curator._is_ai_item(make_item("给AI写一份文档", "示例", 3, category="中文"))
+    assert not curator._is_ai_item(make_item("RAIL Schedule", "示例", 3, category="中文"))
+
+
+@pytest.mark.parametrize("edition", ["application", "product"])
+def test_fallback_edition_requires_practical_or_product_material(edition):
+    items = [
+        make_item("AI公司完成融资", "A", 6),
+        make_item("工具盘点 AI 教程和实测价格", "C", 5),
+        make_item("AI新模型发布", "A", 4),
+        make_item("如何用AI搭建本地工作流", "A", 3),
+        make_item("实测某AI工具每月只要 5 元", "B", 2),
+    ]
+    expected = items[3] if edition == "application" else items[4]
+    results = curator.plan_topics_with_llm(items, edition=edition)
+    assert [r["working_title"] for r in results] == [expected.title]
+    assert not curator.plan_topics_fallback(items[:3], 1, edition=edition)
+
+
+def test_product_prompt_and_invalid_selection_still_use_product_fallback(monkeypatch):
+    items = [
+        make_item("AI 融资快讯", "A", 8),
+        make_item("AI 写作功能对比评测", "B", 7),
+    ]
+    prompts = []
+    monkeypatch.setattr(curator, "_configured_providers", lambda: [object()])
+
+    def invalid_selection(_system, prompt, **_kwargs):
+        prompts.append(prompt)
+        return {"topics": []}
+
+    monkeypatch.setattr(curator, "request_json", invalid_selection)
+    selected = curator.plan_topics_with_llm(items, edition="product")
+    assert "AI 产品分析主题" in prompts[0]
+    assert selected[0]["working_title"] == items[1].title
+    assert not selected[0]["ai_selected"]
+
+
+def test_well_formed_json_with_invalid_schema_retries_then_uses_next_provider(monkeypatch):
+    monkeypatch.setenv("LLM_API_KEY", "gpt-key")
+    monkeypatch.setenv("QWEN_API_KEY", "qwen-key")
+    invalid = CountingCompletions(content='{"lead":"残稿"}')
+    valid = CountingCompletions(content='{"sections":[1]}')
+
+    def check(article):
+        if "sections" not in article:
+            raise ValueError("缺少正文")
+
+    def client(provider):
+        return fake_client(invalid if provider.name == "gpt" else valid)
+
+    monkeypatch.setattr(curator, "_build_client", client)
+    result = curator.request_json("system", "prompt", validate=check)
+    assert result == {"sections": [1]}
+    assert (invalid.calls, valid.calls) == (2, 1)
+
+
+def test_provider_setup_error_falls_through(monkeypatch):
+    monkeypatch.setenv("LLM_API_KEY", "gpt-key")
+    monkeypatch.setenv("QWEN_API_KEY", "qwen-key")
+
+    def client(provider):
+        if provider.name == "gpt":
+            raise RuntimeError("cannot initialize")
+        return fake_client(ContentCompletions('{"result":"ok"}'))
+
+    monkeypatch.setattr(curator, "_build_client", client)
+    assert curator.request_json("system", "prompt") == {"result": "ok"}

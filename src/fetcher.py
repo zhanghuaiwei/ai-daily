@@ -13,6 +13,7 @@ import ssl
 import time
 import urllib.request
 from dataclasses import asdict, dataclass
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
@@ -33,6 +34,8 @@ SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
 
 def _assert_public_http_url(url: str) -> None:
     """Refuse loopback, private, and reserved network targets (SSRF guard)."""
+    if not safe_http_url(url):
+        raise ValueError("URL 不是合法的 HTTP(S) 地址")
     try:
         hostname = (urlsplit(url).hostname or "").casefold()
     except ValueError as err:
@@ -50,7 +53,7 @@ def _assert_public_http_url(url: str) -> None:
         raise ValueError(f"域名解析失败: {hostname}") from err
     for addrinfo in addrinfos:
         ip = ipaddress.ip_address(addrinfo[4][0])
-        if not ip.is_global:
+        if not ip.is_global or ip.is_multicast or ip.is_reserved:
             raise ValueError(f"拒绝内网或保留地址: {ip}")
 
 
@@ -130,7 +133,10 @@ def _entry_ts(entry, now: float) -> float:
     for attr in ("published_parsed", "updated_parsed"):
         st = getattr(entry, attr, None)
         if st:
-            return calendar.timegm(st)
+            try:
+                return calendar.timegm(st)
+            except (TypeError, ValueError, IndexError, OverflowError):
+                continue
     return now
 
 
@@ -141,6 +147,8 @@ def _download_feed(
     opener: urllib.request.OpenerDirector | None = None,
 ) -> bytes:
     """Download one bounded-size feed with timeout and short exponential retries."""
+    if retries < 0:
+        raise ValueError("retries 不能为负数")
     last_error: Exception | None = None
     for attempt in range(retries + 1):
         try:
@@ -157,9 +165,15 @@ def _download_feed(
             return data
         except Exception as err:  # noqa: BLE001 - network boundary is retried then isolated per source
             last_error = err
+            if isinstance(err, HTTPError):
+                err.close()
+                if 400 <= err.code < 500 and err.code != 408:
+                    break
+            if isinstance(err, ValueError):
+                break
             if attempt < retries:
                 time.sleep(2 ** attempt)
-    raise RuntimeError(f"下载失败（重试 {retries} 次）: {last_error}") from last_error
+    raise RuntimeError(f"下载失败（重试 {attempt} 次）: {last_error}") from last_error
 
 
 def download_url(url: str) -> bytes:

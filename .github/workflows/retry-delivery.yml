@@ -7,6 +7,10 @@ on:
         description: '重新推送的 Markdown 日期（北京时间，YYYY-MM-DD）'
         required: true
         type: string
+      only:
+        description: '只补发这些文件（如 article-2.md,product.md），留空则重发当日全部现役槽位'
+        required: false
+        type: string
 
 concurrency:
   group: ai-daily-redelivery-${{ inputs.edition_date }}
@@ -31,6 +35,7 @@ jobs:
 
       - name: Retry WeChat Markdown
         env:
+          ONLY: ${{ inputs.only }}
           EDITION_DATE: ${{ inputs.edition_date }}
           WECHAT_SENDKEY: ${{ secrets.WECHAT_SENDKEY }}
         run: |
@@ -42,4 +47,8 @@ jobs:
             echo "WECHAT_SENDKEY 未配置"
             exit 1
           fi
-          python -m src.delivery --day-dir "output/${EDITION_DATE}"
+          args=()
+          if [[ -n "$ONLY" ]]; then
+            args+=(--only "$ONLY")
+          fi
+          python -m src.delivery --day-dir "output/${EDITION_DATE}" "${args[@]}"

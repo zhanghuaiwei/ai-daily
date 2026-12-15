@@ -128,3 +128,30 @@ def test_redirect_handler_rejects_private_redirect_target():
     handler = fetcher._PublicOnlyRedirectHandler()
     with pytest.raises(ValueError):
         handler.redirect_request(None, None, 302, "Found", {}, "http://10.0.0.9/secret")
+
+
+def test_permanent_feed_error_does_not_waste_retries(monkeypatch):
+    calls = []
+
+    def not_found(*_args, **_kwargs):
+        calls.append(1)
+        raise fetcher.HTTPError("https://example.com/", 404, "missing", {}, None)
+
+    monkeypatch.setattr(fetcher, "urlopen", not_found)
+    monkeypatch.setattr(fetcher.time, "sleep", lambda _seconds: pytest.fail("unexpected delay"))
+    with pytest.raises(RuntimeError, match="重试 0 次"):
+        fetcher._download_feed("https://example.com/")
+    assert len(calls) == 1
+
+
+def test_bad_entry_date_uses_update_time():
+    updated = (2026, 8, 24, 1, 2, 3, 0, 0, 0)
+    entry = SimpleNamespace(published_parsed=(2026, 99), updated_parsed=updated)
+    assert fetcher._entry_ts(entry, 0) == calendar.timegm(updated)
+
+
+def test_redirect_disallows_non_http_scheme_before_resolution():
+    with pytest.raises(ValueError, match="HTTP"):
+        fetcher._PublicOnlyRedirectHandler().redirect_request(
+            None, None, 302, "Found", {}, "ftp://example.com/file"
+        )

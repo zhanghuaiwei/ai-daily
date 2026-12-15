@@ -65,8 +65,9 @@ jobs:
         run: |
           day=$(TZ=Asia/Shanghai date +%F)
           echo "day=${day}" >> "$GITHUB_OUTPUT"
+          echo "AI_DAILY_DATE=${day}" >> "$GITHUB_ENV"
           check() {
-            if [[ -f "output/${day}/$2" ]]; then
+            if [[ -s "output/${day}/$2" ]]; then
               echo "$1=true" >> "$GITHUB_OUTPUT"
               echo "今日 $2 已存在，槽位 $1 跳过"
             else
@@ -113,7 +114,7 @@ jobs:
             echo "Markdown 没有变化"
             exit 0
           fi
-          edition_date=$(TZ=Asia/Shanghai date +%F)
+          edition_date="${{ steps.check_today.outputs.day }}"
           git commit -m "daily: ${edition_date}"
           git pull --rebase origin "${GITHUB_REF_NAME}"
           git push origin "HEAD:${GITHUB_REF_NAME}"
@@ -127,16 +128,16 @@ jobs:
           # 只推送本次运行新生成且确实产出的槽位：生成失败的槽位没有文件，
           # 推它只会得到“文章不存在”的二次报错；生成失败由末尾守门步骤负责标红。
           deliver_list=""
-          if [[ "${{ steps.check_today.outputs.news1 }}" == "false" && -f "output/${day}/article.md" ]]; then
+          if [[ "${{ steps.gen_news1.outcome }}" == "success" && -s "output/${day}/article.md" ]]; then
             deliver_list="article.md"
           fi
-          if [[ "${{ steps.check_today.outputs.news2 }}" == "false" && -f "output/${day}/article-2.md" ]]; then
+          if [[ "${{ steps.gen_news2.outcome }}" == "success" && -s "output/${day}/article-2.md" ]]; then
             deliver_list="${deliver_list:+${deliver_list},}article-2.md"
           fi
-          if [[ "${{ steps.check_today.outputs.app1 }}" == "false" && -f "output/${day}/application.md" ]]; then
+          if [[ "${{ steps.gen_app1.outcome }}" == "success" && -s "output/${day}/application.md" ]]; then
             deliver_list="${deliver_list:+${deliver_list},}application.md"
           fi
-          if [[ "${{ steps.check_today.outputs.product1 }}" == "false" && -f "output/${day}/product.md" ]]; then
+          if [[ "${{ steps.gen_product1.outcome }}" == "success" && -s "output/${day}/product.md" ]]; then
             deliver_list="${deliver_list:+${deliver_list},}product.md"
           fi
           if [[ -z "${deliver_list}" ]]; then

@@ -18,24 +18,35 @@ MAX_RESEARCH_WORKERS = 4
 
 class _ReadableTextParser(HTMLParser):
     ignored_tags = {"script", "style", "noscript", "svg", "nav", "footer", "form"}
-    block_tags = {"article", "div", "h1", "h2", "h3", "h4", "li", "main", "p", "section"}
+    block_tags = {"article", "br", "div", "h1", "h2", "h3", "h4", "li", "main", "p", "pre", "section", "tr"}
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self._ignored_depth = 0
         self._chunks: list[str] = []
+        self._article_start: int | None = None
+        self._article = ""
 
     def handle_starttag(self, tag: str, _attrs) -> None:
         if tag in self.ignored_tags:
             self._ignored_depth += 1
         elif tag in self.block_tags and not self._ignored_depth:
+            if tag == "article" and self._article_start is None:
+                self._article_start = len(self._chunks)
             self._chunks.append("\n")
+        elif tag in {"td", "th"} and not self._ignored_depth:
+            self._chunks.append(" ")
 
     def handle_endtag(self, tag: str) -> None:
         if tag in self.ignored_tags and self._ignored_depth:
             self._ignored_depth -= 1
         elif tag in self.block_tags and not self._ignored_depth:
             self._chunks.append("\n")
+            if tag == "article" and self._article_start is not None:
+                candidate = "".join(self._chunks[self._article_start:]).strip()
+                if len(candidate) > len(self._article):
+                    self._article = candidate
+                self._article_start = None
 
     def handle_data(self, data: str) -> None:
         if not self._ignored_depth:
@@ -43,12 +54,19 @@ class _ReadableTextParser(HTMLParser):
 
     def text(self) -> str:
         lines, seen = [], set()
-        for raw in "".join(self._chunks).splitlines():
+        # Keep short commands, numbers and Chinese sentences inside a real article.
+        # Fall back to the page for sites that use <article> only for small related cards.
+        article = self._article if len(self._article) >= 100 else ""
+        size = 0
+        for raw in (article or "".join(self._chunks)).splitlines():
             line = clean_plain_text(raw, 1_000)
-            if len(line) < 12 or line in seen:
+            if not line or (not article and len(line) < 12) or line in seen:
                 continue
             lines.append(line)
             seen.add(line)
+            size += len(line) + 1
+            if size >= MAX_SOURCE_TEXT_CHARS:
+                break
         return "\n".join(lines)[:MAX_SOURCE_TEXT_CHARS]
 
 
@@ -66,8 +84,11 @@ def _decode_page(data: bytes) -> str:
 
 
 def extract_page_text(data: bytes) -> str:
+    if data.startswith(b"%PDF") or b"\x00" in data[:1024]:
+        return ""
     parser = _ReadableTextParser()
     parser.feed(_decode_page(data))
+    parser.close()
     return parser.text()
 
 

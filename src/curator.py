@@ -11,14 +11,15 @@ import json
 import logging
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from openai import OpenAI
 
 from .fetcher import FeedItem
-from .safety import clean_plain_text, normalize_url_for_dedupe
+from .safety import clean_plain_text, normalize_url_for_dedupe, safe_http_url
+from .settings import load_dotenv
 
 log = logging.getLogger(__name__)
 DEFAULT_LLM_BASE_URL = "https://api.openai.com/v1"
@@ -34,15 +35,15 @@ SUPPORTED_PROVIDERS = frozenset(DEFAULT_PROVIDER_ORDER)
 _GPT_5_6_REASONING_EFFORTS = {"none", "low", "medium", "high", "xhigh", "max"}
 _UNAVAILABLE_PROVIDERS: set[str] = set()
 _AI_TOPIC_RE = re.compile(
-    r"\b(AI|LLM|VLM|VLA|agentic|agent|robotics?|transformer|diffusion|inference|"
-    r"machine learning|deep learning|neural|generative|embedding|fine-tun|reasoning model)\b|"
+    r"(?<![a-z0-9_])(?:AI|LLMs?|VLM|VLA|agentic|agents?|robotics?|transformer|diffusion|inference|"
+    r"machine learning|deep learning|neural|generative|embedding|fine-tuning|reasoning model)(?![a-z0-9_])|"
     r"人工智能|大模型|智能体|机器人|具身智能|机器学习|深度学习|神经网络|生成式|推理模型|代码模型",
     flags=re.IGNORECASE,
 )
 # 品牌名/产品名单独匹配：热帖标题常只有产品名（如"微软撤掉 Copilot+ 标签"），
 # 通用 AI 正则靠 \bAI\b 会漏掉它们，导致真正的 AI 热点被校验误杀。
 _AI_BRAND_RE = re.compile(
-    r"openai|chatgpt|\bGPT-\d|copilot|anthropic|claude|gemini|grok|perplexity|"
+    r"openai|chatgpt|GPT-\d|codex|copilot|anthropic|claude|gemini|grok|perplexity|"
     r"deepseek|qwen|llama\b|mistral|midjourney|stable diffusion|hugging ?face|ollama|"
     r"minimax|moonshot|kimi|豆包|文心|通义|讯飞|智谱|deepmind",
     flags=re.IGNORECASE,
@@ -61,21 +62,30 @@ _CONCRETE_EVENT_RE = re.compile(
     flags=re.IGNORECASE,
 )
 
-# 轻量 .env 加载：key 持久化到项目根目录 .env，避免每次手动 export。
-# TODO(学习者): 想深入可换 python-dotenv，但这里几行就够用，不引额外依赖。
-def _load_dotenv(path: str = ".env") -> None:
-    if not os.path.exists(path):
-        return
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            k, v = line.split("=", 1)
-            os.environ.setdefault(k.strip(), v.strip())
+_PRACTICE_RE = re.compile(
+    r"教程|实战|步骤|配置|部署|搭建|安装|上手|提示词|工作流|复现|命令行|怎么用|如何用|"
+    r"\b(?:how (?:to|we|i)|tutorial|walkthrough|step.by.step|playbook|quickstart|"
+    r"getting started|cookbook|checklist|configure|workflow|code examples?)\b",
+    re.I,
+)
+_PRODUCT_FACT_RE = re.compile(
+    r"定价|价格|订阅|免费|收费|费用|额度|功能|版本|上线|发布|推出|更新|"
+    r"\d\s*(?:元|美元)|[$¥￥]\s*\d|"
+    r"\b(?:price|pricing|costs?|subscription|free|plans?|feature[s]?|release[sd]?|launch(?:es|ed)?|update[sd]?)\b",
+    re.I,
+)
+_PRODUCT_USE_RE = re.compile(
+    r"实测|评测|测评|体验|试用|对比|上手|用户反馈|优缺点|口碑|实用|"
+    r"\b(?:hands.on|reviews?|tested|tried|compared?|comparison|vs|trade.offs?|user feedback)\b",
+    re.I,
+)
+_ROUNDUP_RE = re.compile(r"^(?:派?早报|晚报|日报|周报|今日速览|Quoting )|实测盘点|工具盘点|\bnewsletter\b", re.I)
+_BUSINESS_RE = re.compile(
+    r"融资|财报|股价|人事变动|裁员|\b(?:raises?|funding|valuation|earnings|layoffs?|stock price)\b",
+    re.I,
+)
 
-
-_load_dotenv()
+load_dotenv()
 
 
 @dataclass(frozen=True)
@@ -266,11 +276,12 @@ def _cloud_base_url(default: str, *names: str) -> str:
     try:
         parts = urlsplit(configured)
         hostname = (parts.hostname or "").casefold()
+        hostname = hostname.rstrip(".")
         is_local = hostname in {"localhost", "127.0.0.1", "::1"} or hostname.endswith(".localhost")
         is_ollama = "ollama" in hostname or parts.port == 11434
     except ValueError:
         is_local = is_ollama = True
-    if is_local or is_ollama:
+    if is_local or is_ollama or not safe_http_url(configured):
         log.error("已拒绝本地/Ollama 文字模型地址；本项目只支持云端兼容接口")
         return ""
     return configured
@@ -420,7 +431,11 @@ def _parse_json_content(content: str) -> dict:
     except json.JSONDecodeError:
         # Compatible providers occasionally emit a trailing comma despite a JSON-only prompt.
         # Repair only this unambiguous syntax error; never guess missing facts or fields.
-        repaired = re.sub(r",\s*([}\]])", r"\1", content)
+        repaired = re.sub(
+            r'"(?:\\.|[^"\\])*"|,\s*(?=[}\]])',
+            lambda match: "" if match[0].startswith(",") else match[0],
+            content,
+        )
         payload = json.loads(repaired, strict=False)
     if not isinstance(payload, dict):
         raise ValueError("LLM 顶层输出必须是 JSON 对象")
@@ -482,7 +497,7 @@ def _sample_items(items: list[FeedItem], limit: int = 80) -> list[dict]:
         i += 1
     return [
         {
-            **{k: it.to_dict()[k] for k in ("title", "link", "source", "category", "summary")},
+            **{k: getattr(it, k) for k in ("title", "link", "source", "category", "summary")},
             "priority": it.priority,
             "published_at": dt.datetime.fromtimestamp(it.published_ts, dt.UTC).isoformat(),
         }
@@ -496,6 +511,7 @@ def request_json(
     model: str | None = None,
     temperature: float = 0.3,
     max_output_tokens: int | None = None,
+    validate: Callable[[dict], object] | None = None,
 ) -> dict:
     """Call providers in order and parse the first valid JSON object returned."""
     providers = _configured_providers()
@@ -512,7 +528,11 @@ def request_json(
             continue
         model_name = (model or "").strip() if provider.name == primary_name else ""
         model_name = model_name or provider.model
-        client = _build_client(provider)
+        try:
+            client = _build_client(provider)
+        except Exception as error:  # noqa: BLE001 - a bad provider must not disable the rest
+            failures.append(f"{provider.name}: {_safe_error_summary(error, provider)}")
+            continue
         if client is None:  # pragma: no cover - configured provider always builds a client
             failures.append(f"{provider.name}: 客户端初始化失败")
             continue
@@ -533,12 +553,19 @@ def request_json(
                         max_output_tokens=max_output_tokens,
                     ),
                 )
-                payload = _parse_json_content(response.choices[0].message.content or "")
+                choice = response.choices[0]
+                if getattr(choice, "finish_reason", None) == "length":
+                    raise ValueError("模型返回的内容被截断")
+                parsed = _parse_json_content(choice.message.content or "")
+                if validate:
+                    validate(parsed)
+                payload = parsed
                 break
             except Exception as error:  # noqa: BLE001 - provider failover must catch SDK/shape errors
                 summary = _safe_error_summary(error, provider)
                 if _provider_is_unavailable(error):
                     _UNAVAILABLE_PROVIDERS.add(provider.name)
+                    failures.append(f"{provider.name}: {summary}")
                     log.warning("文字模型 %s 不可用并已熔断: %s", provider.name, summary)
                     break
                 if attempt == 0:
@@ -600,24 +627,46 @@ def topic_is_too_broad(title: object, angle: object = "", reason: object = "") -
     return not _CONCRETE_EVENT_RE.search(text)
 
 
+def _fits_fallback(item: FeedItem, edition: str) -> bool:
+    """Use only evidence visible in this candidate when no editor selected a topic."""
+    if not _is_ai_item(item) or _ROUNDUP_RE.search(item.title):
+        return False
+    if edition == "news":
+        return True
+    if _BUSINESS_RE.search(item.title):
+        return False
+    text = f"{item.title} {item.summary}"
+    if edition == "application":
+        return bool(_PRACTICE_RE.search(text))
+    return bool(_PRODUCT_FACT_RE.search(text) and _PRODUCT_USE_RE.search(text))
+
+
 def plan_topics_fallback(
     items: list[FeedItem],
     target: int,
     recent_titles: list[str] | None = None,
+    edition: str = "news",
 ) -> list[dict]:
     """Fallback to the newest unique AI topic when hot-topic model selection is unavailable."""
-    ranked = sorted(items, key=lambda item: (not _is_ai_item(item), -item.published_ts, item.priority))
+    if target <= 0:
+        return []
+    ranked = sorted(items, key=lambda item: (-item.published_ts, item.priority))
+    angle = {
+        "news": "抓住一处具体变化，讲清谁会受到影响",
+        "application": "围绕可复现的任务讲清操作和验证办法",
+        "product": "用实际使用材料对照产品取舍和替代方案",
+    }[edition]
     topics = []
     for item in ranked:
         if (
-            not _is_ai_item(item)
+            not _fits_fallback(item, edition)
             or topic_title_is_repeated(item.title, recent_titles)
             or topic_is_too_broad(item.title)
         ):
             continue
         topics.append({
             "working_title": clean_plain_text(item.title, 120),
-            "angle": "从最新进展、实际影响和局限三个方面解释这一事件",
+            "angle": angle,
             "reason": "热门选题不可用，降级选择未写过的最新 AI 话题",
             "sources": [item.to_dict()],
             "ai_selected": False,
@@ -635,11 +684,7 @@ def _validate_topics(
 ) -> list[dict]:
     if not isinstance(raw_topics, list) or not 1 <= len(raw_topics) <= maximum:
         raise ValueError(f"topics 必须是 1-{maximum} 项列表")
-    candidate_by_link = {
-        normalize_url_for_dedupe(item.link): item
-        for item in items
-        if normalize_url_for_dedupe(item.link)
-    }
+    candidate_by_link = {key: item for item in items if (key := normalize_url_for_dedupe(item.link))}
     topics, used_links = [], set()
     for index, raw in enumerate(raw_topics, 1):
         if not isinstance(raw, Mapping):
@@ -690,8 +735,9 @@ def plan_topics_with_llm(
     target = max(1, min(target, maximum))
     if not _configured_providers():
         log.warning("未配置文字模型 Key，选题降级为最新 AI 事件；正式写作仍需要模型")
-        return plan_topics_fallback(items, target, recent_titles=recent_titles)
+        return plan_topics_fallback(items, target, recent_titles=recent_titles, edition=edition)
     payload = _sample_items(items)
+    sampled_links = {item["link"] for item in payload}
     try:
         result = request_json(
             SYSTEM_PROMPT,
@@ -707,12 +753,12 @@ def plan_topics_with_llm(
         )
         topics = _validate_topics(
             result["topics"],
-            items,
+            [item for item in items if item.link in sampled_links],
             maximum=maximum,
             recent_titles=recent_titles,
         )
     except Exception as err:  # noqa: BLE001 - selection failure safely degrades
         log.error("选题规划失败(%s)，使用兜底选题", err)
-        return plan_topics_fallback(items, target, recent_titles=recent_titles)
+        return plan_topics_fallback(items, target, recent_titles=recent_titles, edition=edition)
     log.info("选出 %d 个独立文章话题", len(topics))
     return topics

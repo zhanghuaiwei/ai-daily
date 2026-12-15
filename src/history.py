@@ -1,8 +1,8 @@
 """Read all prior Markdown articles to prevent topic and source repetition.
 
-链接去重池是两条线路共享的：任何 URL 在全仓库范围内最多使用一次。
+链接去重池由所有线路共享：任何 URL 在全仓库范围内最多使用一次。
 标题去重按线路分开（应用线可以换角度写资讯线写过的旧事件），但同一天内
-两条线不得撞同一话题（见 ``load_cross_edition_titles``）。
+各条线不得撞同一话题（见 ``load_cross_edition_titles``）。
 """
 
 from __future__ import annotations
@@ -13,7 +13,8 @@ import logging
 import re
 from pathlib import Path
 
-from .editions import EDITIONS, edition_filenames
+from .editions import EDITIONS
+from .renderer import unescape_markdown_text
 from .safety import clean_plain_text, normalize_url_for_dedupe
 
 log = logging.getLogger(__name__)
@@ -40,28 +41,56 @@ def _included_day(
     return history_days is None or age <= history_days
 
 
-def _article_markdown_paths(day_dir: Path) -> list[Path]:
-    """Every edition's artifacts of the day: all of them feed the shared link pool."""
-    paths = []
-    for edition in EDITIONS:
-        for filename in edition_filenames(edition):
-            current = day_dir / filename
-            if current.is_file():
-                paths.append(current)
-    paths.extend(sorted(day_dir.glob("article-*/article.md")))
-    return paths
-
-
 def _edition_markdown_paths(day_dir: Path, edition: str) -> list[Path]:
-    """One edition's own artifacts; legacy per-article dirs belong to the news line."""
-    paths = []
-    for filename in edition_filenames(edition):
-        current = day_dir / filename
-        if current.is_file():
-            paths.append(current)
+    """Keep archived numbered slots in history even after the daily quota changes."""
+    base = Path(EDITIONS[edition]["filename"])
+    paths = [day_dir / base]
+    paths.extend(
+        path for path in sorted(day_dir.glob(f"{base.stem}-*.md"))
+        if path.stem.removeprefix(f"{base.stem}-").isdigit()
+    )
     if edition == "news":
         paths.extend(sorted(day_dir.glob("article-*/article.md")))
+    return [p for p in paths if not p.parent.is_symlink() and not p.is_symlink() and p.is_file()]
+
+
+def _article_markdown_paths(day_dir: Path) -> list[Path]:
+    paths = [p for edition in EDITIONS for p in _edition_markdown_paths(day_dir, edition)]
+    digest = day_dir / "digest.md"
+    if digest.is_file() and not digest.is_symlink():
+        paths.append(digest)
     return paths
+
+
+def _read_title(path: Path) -> str:
+    try:
+        with path.open(encoding="utf-8") as article:
+            for line in article:
+                if match := _MARKDOWN_TITLE_RE.match(line):
+                    return clean_plain_text(unescape_markdown_text(match.group(1)), 120)
+    except (OSError, UnicodeError) as err:
+        log.warning("历史标题读取失败: %s (%s)", path, err)
+    return ""
+
+
+def load_day_links(day_dir: Path, *, exclude: str | None = None) -> set[str]:
+    """Read Markdown sources from one day. Preview reruns can exclude their own slot."""
+    if day_dir.is_symlink() or not day_dir.is_dir():
+        return set()
+    links = set()
+    for path in _article_markdown_paths(day_dir):
+        if path.name == exclude:
+            continue
+        try:
+            markdown = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as err:
+            log.warning("历史 Markdown 读取失败: %s (%s)", path, err)
+            continue
+        urls = [m[1] or m[2] for m in _MARKDOWN_LINK_RE.finditer(markdown)]
+        for match in _SOURCE_COMMENT_RE.finditer(markdown):
+            urls.extend(match[1].split())
+        links.update(key for url in urls if (key := normalize_url_for_dedupe(url)))
+    return links
 
 
 def load_recent_links(
@@ -82,30 +111,16 @@ def load_recent_links(
 
     links: set[str] = set()
     for day_dir in sorted(root.iterdir(), reverse=True):
-        if not day_dir.is_dir() or not _included_day(
+        if day_dir.is_symlink() or not day_dir.is_dir() or not _included_day(
             day_dir.name, current_day, history_days, include_current_day
         ):
             continue
 
-        for markdown_path in _article_markdown_paths(day_dir):
-            try:
-                markdown = markdown_path.read_text(encoding="utf-8")
-            except OSError as err:
-                log.warning("历史 Markdown 读取失败: %s (%s)", markdown_path, err)
-                continue
-            for match in _MARKDOWN_LINK_RE.finditer(markdown):
-                key = normalize_url_for_dedupe(match.group(1) or match.group(2))
-                if key:
-                    links.add(key)
-            for match in _SOURCE_COMMENT_RE.finditer(markdown):
-                for token in match.group(1).split():
-                    key = normalize_url_for_dedupe(token)
-                    if key:
-                        links.add(key)
+        links.update(load_day_links(day_dir))
 
         # Backward compatibility keeps old JSON editions in the no-repeat history.
         for json_path in (day_dir / "digest.json", *day_dir.glob("article-*/article.json")):
-            if not json_path.is_file():
+            if json_path.parent.is_symlink() or json_path.is_symlink() or not json_path.is_file():
                 continue
             try:
                 payload = json.loads(json_path.read_text(encoding="utf-8"))
@@ -117,7 +132,7 @@ def load_recent_links(
                     key = normalize_url_for_dedupe(raw_url)
                     if key:
                         links.add(key)
-            except (OSError, json.JSONDecodeError, AttributeError) as err:
+            except (OSError, ValueError, TypeError, AttributeError) as err:
                 log.warning("历史 JSON 读取失败: %s (%s)", json_path, err)
     return links
 
@@ -137,30 +152,30 @@ def load_recent_topic_titles(
         return []
 
     titles: list[str] = []
+    seen = set()
 
     def add(value: object) -> None:
         title = clean_plain_text(value, 120)
-        if title and title not in titles:
+        if title and title not in seen:
+            seen.add(title)
             titles.append(title)
 
     for day_dir in sorted(root.iterdir(), reverse=True):
-        if not day_dir.is_dir() or not _included_day(
+        if day_dir.is_symlink() or not day_dir.is_dir() or not _included_day(
             day_dir.name, current_day, history_days, include_current_day
         ):
             continue
         for markdown_path in _edition_markdown_paths(day_dir, edition):
-            try:
-                match = _MARKDOWN_TITLE_RE.search(markdown_path.read_text(encoding="utf-8"))
-                add(match.group(1) if match else "")
-            except OSError as err:
-                log.warning("历史标题读取失败: %s (%s)", markdown_path, err)
+            add(_read_title(markdown_path))
         if edition == "news":
             for article_path in day_dir.glob("article-*/article.json"):
+                if article_path.parent.is_symlink() or article_path.is_symlink():
+                    continue
                 try:
                     bundle = json.loads(article_path.read_text(encoding="utf-8"))
                     add(bundle.get("topic", {}).get("working_title"))
                     add(bundle.get("article", {}).get("selected_title"))
-                except (OSError, json.JSONDecodeError, AttributeError) as err:
+                except (OSError, ValueError, TypeError, AttributeError) as err:
                     log.warning("旧版文章标题读取失败: %s (%s)", article_path, err)
     return titles
 
@@ -170,18 +185,16 @@ def load_cross_edition_titles(
     current_day: str,
     edition: str,
 ) -> list[str]:
-    """Titles already written today by the other edition, so two lines never clash."""
-    titles: list[str] = []
+    """Include every other edition published on the same day, even retired slots."""
+    day_dir = Path(out_root) / current_day
+    if day_dir.is_symlink() or not day_dir.is_dir():
+        return []
+    titles = []
     for name in EDITIONS:
         if name == edition:
             continue
-        for filename in edition_filenames(name):
-            path = Path(out_root) / current_day / filename
-            try:
-                match = _MARKDOWN_TITLE_RE.search(path.read_text(encoding="utf-8"))
-            except OSError:
-                continue
-            title = clean_plain_text(match.group(1) if match else "", 120)
+        for path in _edition_markdown_paths(day_dir, name):
+            title = _read_title(path)
             if title and title not in titles:
                 titles.append(title)
     return titles

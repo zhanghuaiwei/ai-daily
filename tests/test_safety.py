@@ -16,3 +16,16 @@ def test_normalize_url_removes_tracking_fragment_and_trailing_slash():
     first = normalize_url_for_dedupe("https://EXAMPLE.com/post/?utm_source=x&id=1#part")
     second = normalize_url_for_dedupe("https://example.com/post?id=1")
     assert first == second
+
+
+def test_preserves_ranges_in_technical_prose():
+    assert clean_plain_text("当 1 < x 时且 y > 2 时。", 100) == "当 1 < x 时且 y > 2 时。"
+
+
+def test_url_with_unicode_path_is_fetchable_and_dedupes_with_encoded_url():
+    url = "https://example.com/教程?lang=中文"
+    encoded = safe_http_url(url)
+    assert encoded.isascii() and encoded.startswith("https://example.com/%")
+    assert normalize_url_for_dedupe(encoded) == normalize_url_for_dedupe(url)
+    assert not safe_http_url("https://example.com/a\0b")
+    assert not safe_http_url("https://@example.com/path")

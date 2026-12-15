@@ -50,3 +50,23 @@ def test_research_topic_assigns_source_ids_and_falls_back_to_summary(monkeypatch
     assert result["evidence"][0]["retrieved"] is True
     assert result["evidence"][1]["excerpt"] == "这是回退使用的 RSS 摘要内容"
     assert len(calls) == 2
+
+
+def test_evidence_retains_commands_prices_and_table_cells_without_sidebar_text():
+    page = (
+        "<div>这是与正文无关的侧栏内容，不能冲掉文章开头。</div>"
+        "<article><p>" + "这是文章正文。" * 20 + "</p>"
+        "<pre>tool run</pre><p>只需 5 元。<br>当天生效。</p>"
+        "<table><tr><td>月费</td><td>5 元</td></tr></table></article>"
+    )
+    text = researcher.extract_page_text(page.encode())
+    assert "侧栏" not in text
+    assert "tool run\n只需 5 元。\n当天生效。" in text
+    assert "月费 5 元" in text
+
+
+def test_binary_documents_use_rss_instead_of_garbled_text(monkeypatch):
+    monkeypatch.setattr(researcher, "download_url", lambda _url: b"%PDF-1.4 unusable binary data")
+    result = researcher._research_source({"link": "https://example.org/paper", "summary": "原始摘要"})
+    assert result["excerpt"] == "原始摘要"
+    assert not result["retrieved"]

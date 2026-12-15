@@ -123,3 +123,23 @@ def test_slot_files_join_history_and_current_day_can_be_included(tmp_path):
         "资讯第二篇",
         "产品分析一篇",
     ]
+
+
+def test_legacy_digest_and_retired_application_slots_remain_in_history(tmp_path):
+    day = tmp_path / "2026-12-15"
+    day.mkdir()
+    (day / "application-2.md").write_text(
+        "# Polly 1\\.5 使用记录\n\n<!-- ai-daily-sources:\n  https://example.org/practice\n-->",
+        encoding="utf-8",
+    )
+    (day / "application-draft.md").write_text("# 预览", encoding="utf-8")
+    (day / "digest.md").write_text("[原文链接](https://example.org/legacy)", encoding="utf-8")
+    (day / "digest.json").write_text('{"picks":null}', encoding="utf-8")
+    (day / "article.md").write_bytes(b"\xff")
+    assert load_recent_links(tmp_path, "2026-12-16") == {
+        "https://example.org/practice", "https://example.org/legacy",
+    }
+    assert load_recent_topic_titles(tmp_path, "2026-12-16", edition="application") == [
+        "Polly 1.5 使用记录"
+    ]
+    assert load_cross_edition_titles(tmp_path, day.name, "product") == ["Polly 1.5 使用记录"]

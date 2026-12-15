@@ -34,37 +34,57 @@ def valid_article():
     }
 
 
-def hook_suffix_of(title: str) -> str:
-    return next(
-        suffix for suffix in writer._ATTENTION_HOOK_SUFFIXES if title.endswith(suffix)
-    )
-
-
-def test_article_sanitization_selects_highest_scoring_hook_title():
+def test_article_sanitization_selects_highest_scoring_title():
     raw = valid_article()
     raw["selected_title"] = raw["title_candidates"][1]["title"]
     article = writer._sanitize_article(raw)
     assert article["selected_title"] == "技术进展背后的真正变化"
 
 
-def test_article_sanitization_adds_hook_from_varied_suffix_pool():
+@pytest.mark.parametrize("suffix", ["", "：为什么这次不一样？", "：背后发生了什么？"])
+def test_concrete_title_needs_no_canned_hook(suffix):
     raw = valid_article()
-    raw["title_candidates"][0]["title"] = "技术进展带来新变化"
+    raw["title_candidates"][0]["title"] = "导出一份账单少点了两次鼠标" + suffix
     raw["selected_title"] = raw["title_candidates"][0]["title"]
     article = writer._sanitize_article(raw)
-    assert article["selected_title"].startswith("技术进展带来新变化")
-    assert article["selected_title"].endswith(hook_suffix_of(article["selected_title"]))
+    assert article["selected_title"] == "导出一份账单少点了两次鼠标"
+    assert writer.article_metrics(article)["checks"]["headline_quality"]
 
 
-def test_hook_suffix_varies_across_different_titles():
-    suffixes = set()
-    for index in range(12):
-        raw = valid_article()
-        raw["title_candidates"][0]["title"] = f"某项技术进展迎来新阶段{index}"
-        raw["selected_title"] = raw["title_candidates"][0]["title"]
-        article = writer._sanitize_article(raw)
-        suffixes.add(hook_suffix_of(article["selected_title"]))
-    assert len(suffixes) >= 2
+def test_single_continuous_story_needs_no_heading_abstract_or_signoff():
+    raw = valid_article()
+    del raw["abstract"], raw["conclusion"]
+    raw["sections"] = [{"paragraphs": ["账单在哪里？", "在邮件里。"]}]
+    article = writer._sanitize_article(raw)
+    assert article["sections"] == [{"heading": "", "paragraphs": ["账单在哪里？", "在邮件里。"]}]
+    assert not article["conclusion"]
+    assert writer.article_metrics(article)["checks"]["structure"]
+
+
+def test_remove_generic_labels_preserve_content_and_meaningful_headings():
+    raw = valid_article()
+    raw["sections"] = [
+        {"heading": "发生了什么？", "paragraphs": [raw["lead"], "有两张账单。"]},
+        {"heading": "为什么值得关心：钱扣了两次", "paragraphs": ["先看时间。"]},
+        {"heading": "写在最后", "paragraphs": ["退了一笔。", "退了一笔。"]},
+    ]
+    raw["conclusion"] = "退了一笔。"
+    article = writer._sanitize_article(raw)
+    assert article["sections"] == [
+        {"heading": "", "paragraphs": ["有两张账单。"]},
+        {"heading": "钱扣了两次", "paragraphs": ["先看时间。"]},
+        {"heading": "", "paragraphs": ["退了一笔。"]},
+    ]
+    assert not article["conclusion"]
+    assert writer.article_metrics(article)["checks"]["clear_structure"]
+
+
+@pytest.mark.parametrize("paragraphs", [None, "一段", [], ["让我们拭目以待。"]])
+def test_empty_or_malformed_body_is_not_an_article(paragraphs):
+    raw = valid_article()
+    raw["sections"] = [{"paragraphs": paragraphs}]
+    with pytest.raises(ValueError, match="有效正文"):
+        writer._sanitize_article(raw)
 
 
 def test_sanitization_removes_known_ai_taste_phrases():
@@ -74,6 +94,18 @@ def test_sanitization_removes_known_ai_taste_phrases():
     article = writer._sanitize_article(raw)
     body = str(article)
     assert all(phrase not in body for phrase in writer.AI_TASTE_PHRASES)
+    assert article["lead"] == "这项技术进入真实场景。"
+    assert article["sections"][0]["paragraphs"][0].endswith("性能边界。")
+
+
+def test_cleaning_preserves_quotations_and_the_meaning_of_clauses():
+    raw = valid_article()
+    quote = "客户说：“我实测过。值得注意的是，有时会扣两次。”"
+    raw["lead"] = "总的来说，" + quote
+    article = writer._sanitize_article(raw)
+    assert article["lead"] == quote
+    assert not writer.article_metrics(article)["style_issues"]
+    assert writer._remove_ai_taste("这次升级无疑将改变价格。", 100) == "这次升级无疑将改变价格。"
 
 
 def test_sanitization_accepts_object_paragraphs_from_model():
@@ -95,9 +127,10 @@ def test_metrics_are_diagnostic_and_allow_attention_headline():
 
 def test_metrics_still_report_quality_failures():
     article = writer._sanitize_article(valid_article())
-    article["abstract"] = "过短的摘要"
+    article["lead"] = "这次升级带来了无限可能。"
     metrics = writer.article_metrics(article, target_chars=2_000)
-    assert metrics["checks"]["abstract"] is False
+    assert metrics["checks"]["human_style"] is False
+    assert metrics["ai_phrases"] == ["带来了无限可能"]
     assert metrics["quality_passed"] is False
 
 
@@ -129,7 +162,7 @@ def test_write_article_uses_source_excerpt_in_one_bounded_request(monkeypatch):
 def test_produce_article_is_delivery_ready_even_when_diagnostic_fails(monkeypatch):
     topic = {"working_title": "话题", "angle": "角度", "reason": "理由", "evidence": evidence()}
     article = writer._sanitize_article(valid_article())
-    article["abstract"] = "过短的摘要"
+    article["sections"] = [{"paragraphs": ["正文过短。"]}]
     monkeypatch.setattr(writer, "write_article", lambda *_args, **_kwargs: article)
     bundle = writer.produce_article(topic, target_chars=2_000)
     assert bundle["delivery_ready"] is True
@@ -168,6 +201,12 @@ def test_write_article_edition_angle_reaches_prompt(monkeypatch):
     assert "看到什么才算成功" in captured["prompt"]
     assert captured["kwargs"]["max_output_tokens"] == 6_000
 
+    writer.write_article(topic, target_chars=2_000, edition="product")
+    assert "「AI 产品」线路" in captured["prompt"]
+    assert "替代做法" in captured["prompt"]
+    assert "可以没有小标题" in captured["prompt"]
+    assert "禁止编造" in captured["prompt"]
+
 
 def test_produce_article_passes_edition_through(monkeypatch):
     topic = {"working_title": "话题", "angle": "角度", "reason": "理由", "evidence": evidence()}
@@ -180,3 +219,103 @@ def test_produce_article_passes_edition_through(monkeypatch):
     monkeypatch.setattr(writer, "write_article", fake_write_article)
     writer.produce_article(topic, target_chars=2_000, edition="application")
     assert seen["edition"] == "application"
+
+
+def test_clean_draft_is_sent_without_a_second_request(monkeypatch):
+    prompts = []
+
+    def request(_system, prompt, **_kwargs):
+        prompts.append(prompt)
+        return valid_article()
+
+    monkeypatch.setattr(writer, "request_json", request)
+    result = writer.produce_article({"evidence": evidence()})
+    assert result["delivery_ready"]
+    assert len(prompts) == 1
+
+
+@pytest.mark.parametrize("opening", [
+    "这不是换皮，而是重做。它不是提速，而是改变工作流。",
+    "文档没有提到报价。网页没有给出入口。公司未披露成本。",
+    "我亲测过这个功能。",
+    "根据证据包，本次更新很有意义。",
+])
+def test_targeted_revision_once_with_original_evidence(monkeypatch, opening):
+    prompts = []
+
+    def request(_system, prompt, **_kwargs):
+        prompts.append(prompt)
+        draft = valid_article()
+        draft["lead"] = opening if len(prompts) == 1 else "导出账单时，多了一个按钮。"
+        return draft
+
+    monkeypatch.setattr(writer, "request_json", request)
+    result = writer.produce_article({"evidence": evidence()}, edition="application")
+    assert len(prompts) == 2
+    assert opening in prompts[1] and "来源正文" in prompts[1]
+    assert "「AI 应用」线路" in prompts[1]
+    assert result["article"]["lead"] == "导出账单时，多了一个按钮。"
+    assert result["metrics"]["checks"]["human_style"]
+
+
+def test_optional_edit_failure_preserves_complete_article(monkeypatch):
+    draft = valid_article()
+    draft["lead"] = "这不是换皮，而是重做。它不是提速，而是改变工作流。"
+    responses = iter([draft, {}])
+    monkeypatch.setattr(writer, "request_json", lambda *_a, **_kw: next(responses))
+    result = writer.produce_article({"evidence": evidence()})
+    assert result["article"]["lead"] == draft["lead"]
+    assert not result["metrics"]["checks"]["human_style"]
+    assert result["delivery_ready"]
+
+
+@pytest.mark.parametrize(("opening", "error"), [
+    ("我亲测了三天。", "亲测"),
+    ("进入这个页面，为创作带来了无限可能。", "宣传套话"),
+    ("作为一个 AI 语言模型，我不能替你操作。", "助手自述"),
+])
+def test_reject_persistent_boilerplate_or_fictitious_byline(monkeypatch, opening, error):
+    prompts = []
+
+    def request(_system, prompt, **_kwargs):
+        prompts.append(prompt)
+        draft = valid_article()
+        draft["lead"] = opening
+        return draft
+
+    monkeypatch.setattr(writer, "request_json", request)
+    with pytest.raises(writer.ArticleGenerationError, match=error):
+        writer.produce_article({"evidence": evidence()})
+    assert len(prompts) == 2
+
+
+def test_empty_evidence_stops_before_writing(monkeypatch):
+    monkeypatch.setattr(writer, "request_json", lambda *_a, **_kw: pytest.fail("no evidence"))
+    with pytest.raises(writer.ArticleGenerationError, match="来源正文和摘要均为空"):
+        writer.produce_article({"evidence": [{"excerpt": "   "}]})
+    assert not writer.produce_article({}, dry_run=True)["delivery_ready"]
+
+
+def test_do_not_cut_a_long_paragraph_at_an_arbitrary_character():
+    raw = valid_article()
+    paragraph = "你可以直接点开那一条记录。" * 100 + "退款条件还在。"
+    raw["sections"] = [{"paragraphs": [paragraph]}]
+    article = writer._sanitize_article(raw)
+    assert article["sections"][0]["paragraphs"] == [paragraph]
+
+
+def test_style_revision_does_not_swap_in_a_fragment(monkeypatch):
+    original = valid_article()
+    original["lead"] = "这不是换皮，而是重做。它不是提速，而是改变工作流。"
+    fragment = valid_article()
+    fragment["sections"] = [{"paragraphs": ["一句话。"]}]
+    drafts = iter([original, fragment])
+    monkeypatch.setattr(writer, "request_json", lambda *_a, **_kw: next(drafts))
+    result = writer.produce_article({"evidence": evidence()}, target_chars=2000)
+    assert result["article"]["lead"] == original["lead"]
+
+
+def test_description_of_product_is_not_treated_as_assistant_self_introduction():
+    raw = valid_article()
+    raw["lead"] = "作为一个 AI 助手，Polly 能读日志。它作为AI助手还有哪些限制？"
+    assert not writer.article_metrics(writer._sanitize_article(raw))["publication_error"]
